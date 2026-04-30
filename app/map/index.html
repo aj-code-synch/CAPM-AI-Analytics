@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Northwind Customer Map</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { height: 100%; font-family: sans-serif; }
+    #map { height: 100%; }
+
+    /* Loading overlay */
+    #loading {
+      position: fixed; top: 0; left: 0; right: 0; bottom: 0;
+      background: rgba(255,255,255,0.85);
+      display: flex; flex-direction: column;
+      align-items: center; justify-content: center;
+      z-index: 9999; gap: 12px;
+    }
+    #loading p { font-size: 1rem; color: #444; }
+    #loading small { color: #888; }
+    .spinner {
+      width: 40px; height: 40px;
+      border: 4px solid #ccc;
+      border-top-color: #1a73e8;
+      border-radius: 50%;
+      animation: spin 0.8s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* Customer panel */
+    #panel {
+      position: absolute;
+      top: 10px; left: 10px;
+      z-index: 1000;
+      width: 420px;
+      background: rgba(255,255,255,0.96);
+      border-radius: 8px;
+      box-shadow: 0 2px 12px rgba(0,0,0,0.2);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      max-height: calc(100vh - 20px);
+    }
+    #panel-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 12px;
+      background: #1a73e8;
+      color: white;
+      font-size: 0.9rem;
+      font-weight: 600;
+      cursor: default;
+      user-select: none;
+      flex-shrink: 0;
+    }
+    #panel-header span { flex: 1; }
+    #toggle-btn {
+      background: none; border: none; color: white;
+      font-size: 1rem; cursor: pointer; padding: 0 0 0 8px;
+      line-height: 1;
+    }
+    #panel-body {
+      overflow-y: auto;
+      flex: 1;
+    }
+    #panel-body.collapsed { display: none; }
+
+    /* Search box */
+    #search-wrap {
+      padding: 8px 10px;
+      border-bottom: 1px solid #e8e8e8;
+      flex-shrink: 0;
+    }
+    #search {
+      width: 100%;
+      padding: 5px 8px;
+      border: 1px solid #ccc;
+      border-radius: 4px;
+      font-size: 0.82rem;
+    }
+
+    /* Table */
+    #customer-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.82rem;
+    }
+    #customer-table thead th {
+      position: sticky;
+      top: 0;
+      background: #f0f4fa;
+      padding: 7px 10px;
+      text-align: left;
+      cursor: pointer;
+      border-bottom: 2px solid #d0d8e8;
+      white-space: nowrap;
+      user-select: none;
+    }
+    #customer-table thead th:hover { background: #e2eaf8; }
+    #customer-table thead th .sort-icon { margin-left: 4px; opacity: 0.4; }
+    #customer-table thead th.sorted .sort-icon { opacity: 1; }
+    #customer-table tbody tr {
+      cursor: pointer;
+      border-bottom: 1px solid #f0f0f0;
+      transition: background 0.12s;
+    }
+    #customer-table tbody tr:hover { background: #e8f0fe; }
+    #customer-table tbody tr.active { background: #c8dcff; }
+    #customer-table tbody td { padding: 6px 10px; }
+    #customer-table tbody td.no-location { color: #aaa; font-style: italic; }
+
+    /* Legend */
+    #legend {
+      position: absolute;
+      bottom: 30px; right: 10px;
+      z-index: 1000;
+      background: rgba(255,255,255,0.96);
+      border-radius: 8px;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.2);
+      padding: 10px 14px;
+      font-size: 0.82rem;
+      line-height: 1.8;
+    }
+    #legend .swatch {
+      display: inline-block;
+      width: 12px; height: 12px;
+      border-radius: 50%;
+      margin-right: 6px;
+      vertical-align: middle;
+    }
+  </style>
+</head>
+<body>
+
+<div id="loading">
+  <div class="spinner"></div>
+  <p>Loading data&hellip;</p>
+  <small>Geocoding on first run may take ~30 seconds</small>
+</div>
+
+<div id="map"></div>
+
+<!-- Customer panel -->
+<div id="panel">
+  <div id="panel-header">
+    <span>Customers (<span id="count-label">0</span>)</span>
+    <button id="toggle-btn" title="Collapse/expand">▲</button>
+  </div>
+  <div id="search-wrap">
+    <input id="search" type="text" placeholder="Filter by name or country…" />
+  </div>
+  <div id="panel-body">
+    <table id="customer-table">
+      <thead>
+        <tr>
+          <th data-col="CompanyName">Company Name <span class="sort-icon">▲</span></th>
+          <th data-col="Country">Country <span class="sort-icon">▲</span></th>
+          <th data-col="OrderCount" data-numeric="1">Orders <span class="sort-icon">▲</span></th>
+          <th data-col="TotalRevenue" data-numeric="1">Revenue <span class="sort-icon">▲</span></th>
+        </tr>
+      </thead>
+      <tbody></tbody>
+    </table>
+  </div>
+</div>
+
+<!-- Legend -->
+<div id="legend">
+  <div><span class="swatch" style="background:#1a73e8;opacity:0.7"></span>Customers (sized by count)</div>
+  <div><span class="swatch" style="background:#2e7d32;opacity:0.7"></span>Suppliers</div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+  const map = L.map('map', { zoomControl: true }).setView([30, 15], 3)
+
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+    maxZoom: 19
+  }).addTo(map)
+
+  function getRadius(count, zoom) {
+    const base = Math.pow(2, 9 - zoom) * 0.3
+    return Math.max(5, base * Math.sqrt(count))
+  }
+
+  const circles = []
+  let allCustomers = []
+  let sortCol = 'CompanyName'
+  let sortAsc = true
+  let activeRow = null
+
+  async function loadData() {
+    const [locRes, custRes, supLocRes] = await Promise.all([
+      fetch('/customers/CustomerLocations'),
+      fetch('/customers/Customers'),
+      fetch('/customers/SupplierLocations')
+    ])
+    const { value: locations } = await locRes.json()
+    const { value: customers } = await custRes.json()
+    const { value: supplierLocations } = await supLocRes.json()
+
+    document.getElementById('loading').style.display = 'none'
+
+    // Customer circles (blue, zoom-responsive size)
+    const circleIndex = new Map()
+    const zoom = map.getZoom()
+    for (const loc of locations) {
+      if (loc.Latitude == null || loc.Longitude == null) continue
+      const marker = L.circleMarker([loc.Latitude, loc.Longitude], {
+        radius: getRadius(loc.CustomerCount, zoom),
+        color: '#1a73e8',
+        fillColor: '#1a73e8',
+        fillOpacity: 0.45,
+        weight: 1.5
+      })
+      const rev = loc.TotalRevenue != null ? '$' + Math.round(loc.TotalRevenue).toLocaleString() : '—'
+      marker.bindPopup(
+        `<b>${loc.City}</b><br>` +
+        `Postal Code: ${loc.PostalCode ?? '—'}<br>` +
+        `Country: ${loc.Country}<br>` +
+        `Customers: <b>${loc.CustomerCount}</b> &nbsp;|&nbsp; ` +
+        `Orders: <b>${loc.TotalOrders ?? '—'}</b> &nbsp;|&nbsp; ` +
+        `Revenue: <b>${rev}</b>`
+      )
+      marker.addTo(map)
+      circles.push({ marker, count: loc.CustomerCount })
+      circleIndex.set(`${loc.PostalCode}|${loc.Country}`, marker)
+    }
+
+    // Supplier circles (green, fixed size)
+    for (const loc of supplierLocations) {
+      if (loc.Latitude == null || loc.Longitude == null) continue
+      const marker = L.circleMarker([loc.Latitude, loc.Longitude], {
+        radius: 8,
+        color: '#2e7d32',
+        fillColor: '#2e7d32',
+        fillOpacity: 0.55,
+        weight: 1.5
+      })
+      marker.bindPopup(
+        `<b>${loc.City}</b><br>` +
+        `Country: ${loc.Country}<br>` +
+        `Suppliers: <b>${loc.SupplierCount}</b><br>` +
+        `<i style="font-size:0.9em">${loc.CompanyNames}</i>`
+      )
+      marker.addTo(map)
+    }
+
+    allCustomers = customers.map(c => ({
+      ...c,
+      _marker: circleIndex.get(`${c.PostalCode}|${c.Country}`) ?? null
+    }))
+
+    document.getElementById('count-label').textContent = allCustomers.length
+    renderTable(allCustomers)
+  }
+
+  map.on('zoomend', () => {
+    const zoom = map.getZoom()
+    for (const c of circles) c.marker.setRadius(getRadius(c.count, zoom))
+  })
+
+  // ── Table rendering ────────────────────────────────────────────────────────
+  function fmtRevenue(v) {
+    return v != null ? '$' + Math.round(v).toLocaleString() : '—'
+  }
+
+  function renderTable(rows) {
+    const tbody = document.querySelector('#customer-table tbody')
+    tbody.innerHTML = ''
+    for (const c of rows) {
+      const tr = document.createElement('tr')
+      const nameTd = document.createElement('td')
+      const countryTd = document.createElement('td')
+      const ordersTd = document.createElement('td')
+      const revTd = document.createElement('td')
+      nameTd.textContent = c.CompanyName
+      if (!c._marker) nameTd.classList.add('no-location')
+      countryTd.textContent = c.Country
+      ordersTd.textContent = c.OrderCount ?? '—'
+      ordersTd.style.textAlign = 'right'
+      revTd.textContent = fmtRevenue(c.TotalRevenue)
+      revTd.style.textAlign = 'right'
+      tr.appendChild(nameTd)
+      tr.appendChild(countryTd)
+      tr.appendChild(ordersTd)
+      tr.appendChild(revTd)
+      tr.addEventListener('click', () => selectCustomer(c, tr))
+      tbody.appendChild(tr)
+    }
+  }
+
+  function selectCustomer(c, tr) {
+    if (activeRow) activeRow.classList.remove('active')
+    activeRow = tr
+    tr.classList.add('active')
+    if (!c._marker) return
+    const latlng = c._marker.getLatLng()
+    map.flyTo(latlng, Math.max(map.getZoom(), 8), { duration: 1 })
+    c._marker.openPopup()
+  }
+
+  const numericCols = new Set(['OrderCount', 'TotalRevenue'])
+
+  // ── Sorting ────────────────────────────────────────────────────────────────
+  function sorted(rows) {
+    return [...rows].sort((a, b) => {
+      if (numericCols.has(sortCol)) {
+        const va = a[sortCol] ?? -Infinity
+        const vb = b[sortCol] ?? -Infinity
+        return sortAsc ? va - vb : vb - va
+      }
+      const va = (a[sortCol] ?? '').toLowerCase()
+      const vb = (b[sortCol] ?? '').toLowerCase()
+      return sortAsc ? va.localeCompare(vb) : vb.localeCompare(va)
+    })
+  }
+
+  function applyFiltersAndSort() {
+    const q = document.getElementById('search').value.toLowerCase()
+    let rows = allCustomers
+    if (q) rows = rows.filter(c =>
+      c.CompanyName.toLowerCase().includes(q) ||
+      c.Country.toLowerCase().includes(q)
+    )
+    renderTable(sorted(rows))
+    document.getElementById('count-label').textContent = rows.length
+  }
+
+  document.querySelectorAll('#customer-table thead th').forEach(th => {
+    th.addEventListener('click', () => {
+      const col = th.dataset.col
+      if (sortCol === col) sortAsc = !sortAsc
+      else { sortCol = col; sortAsc = true }
+
+      document.querySelectorAll('#customer-table thead th').forEach(h => {
+        h.classList.remove('sorted')
+        h.querySelector('.sort-icon').textContent = '▲'
+      })
+      th.classList.add('sorted')
+      th.querySelector('.sort-icon').textContent = sortAsc ? '▲' : '▼'
+      applyFiltersAndSort()
+    })
+  })
+
+  document.getElementById('search').addEventListener('input', applyFiltersAndSort)
+
+  // ── Panel collapse toggle ──────────────────────────────────────────────────
+  const toggleBtn = document.getElementById('toggle-btn')
+  const panelBody = document.getElementById('panel-body')
+  const searchWrap = document.getElementById('search-wrap')
+  toggleBtn.addEventListener('click', () => {
+    const collapsed = panelBody.classList.toggle('collapsed')
+    searchWrap.style.display = collapsed ? 'none' : ''
+    toggleBtn.textContent = collapsed ? '▼' : '▲'
+  })
+
+  loadData().catch(err => {
+    document.getElementById('loading').innerHTML =
+      `<p style="color:red">Failed to load data: ${err.message}</p>`
+  })
+</script>
+</body>
+</html>
